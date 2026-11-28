@@ -1,0 +1,112 @@
+name: release
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # For a merged PR, build the commit accepted into main, including for forks.
+  REF: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+
+jobs:
+  deb:
+    if: github.event_name == 'push' || github.event.pull_request.merged
+    # Oldest supported runner, so the binary's glibc floor stays low.
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - id: version
+        run: echo "version=$(.github/set-version.sh)" >> "$GITHUB_OUTPUT"
+      - run: cargo install cargo-deb --locked
+      - run: cargo deb --locked
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          deb="target/debian/token-monitor_${VERSION}-1_amd64.deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "$VERSION-1"
+          mkdir dist && mv "$deb" dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/
+
+  macos:
+    if: github.event_name == 'push' || github.event.pull_request.merged
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.REF }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: .github/set-version.sh
+      - name: Build a universal binary
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target"
+          done
+          mkdir dist
+          lipo -create -output dist/token-monitor-macos \
+            target/aarch64-apple-darwin/release/token-monitor \
+            target/x86_64-apple-darwin/release/token-monitor
+          codesign --force --sign - dist/token-monitor-macos
+          dist/token-monitor-macos --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/
+
+  publish:
+    needs: [deb, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    # One release at a time, so an older merge cannot overtake a newer one.
+    concurrency: release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.deb.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          assets=(dist/token-monitor_"${VERSION}"-1_amd64.deb dist/token-monitor-macos)
+          ls "${assets[@]}"
+
+          if existing=$(gh api "repos/$GH_REPO/commits/refs/tags/$tag" --jq .sha 2>/dev/null); then
+            test "$existing" = "$REF"
+          else
+            gh api --silent "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$REF"
+          fi
+          if release=$(gh release view "$tag" --json isDraft); then
+            if [[ $(jq -r .isDraft <<< "$release") == false ]]; then
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --verify-tag --generate-notes
+          fi
+          gh release upload "$tag" "${assets[@]}" --clobber
+          id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          gh api --silent --method PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f make_latest=legacy
