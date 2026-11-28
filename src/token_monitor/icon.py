@@ -17,7 +17,9 @@ def level(percent: float | None, config: dict) -> str:
     return "critical"
 
 
-def render(percent: float | None, colour: str, size: int = 44, dim: bool = False) -> bytes:
+def render(
+    percent: float | None, colour: str, size: int = 44, dim: bool = False
+) -> bytes:
     """PNG bytes of a `size`-pixel square icon."""
     big = size * SCALE
     image = Image.new("RGBA", (big, big), (0, 0, 0, 0))

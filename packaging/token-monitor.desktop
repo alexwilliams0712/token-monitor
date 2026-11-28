@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Token Monitor
+Comment=Claude and Codex plan usage
+Exec=token-monitor
+Icon=utilities-system-monitor-symbolic
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -19,11 +19,17 @@ from datetime import datetime
 from importlib import resources
 from pathlib import Path
 
-USER_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "token-monitor" / "config.json"
+USER_CONFIG = (
+    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    / "token-monitor"
+    / "config.json"
+)
 
 
 def load_config() -> dict:
-    config = json.loads(resources.files(__package__).joinpath("config.json").read_text())
+    config = json.loads(
+        resources.files(__package__).joinpath("config.json").read_text()
+    )
     if USER_CONFIG.exists():
         _merge(config, json.loads(USER_CONFIG.read_text()))
     return config
@@ -86,7 +92,14 @@ def _claude_token() -> str:
         raw = creds_file.read_text()
     if raw is None and sys.platform == "darwin":
         result = subprocess.run(
-            ["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+            [
+                "security",
+                "find-generic-password",
+                "-s",
+                "Claude Code-credentials",
+                "-w",
+            ],
+            check=False,
             capture_output=True,
             text=True,
         )
@@ -124,7 +137,13 @@ def claude_usage(config: dict) -> Usage:
     for key, name in (("five_hour", "session"), ("seven_day", "weekly")):
         window = data.get(key)
         if window and window.get("utilization") is not None:
-            usage.windows.append(Window(name, float(window["utilization"]), _iso_to_unix(window.get("resets_at"))))
+            usage.windows.append(
+                Window(
+                    name,
+                    float(window["utilization"]),
+                    _iso_to_unix(window.get("resets_at")),
+                )
+            )
     if not usage.windows:
         usage.error = "no usage windows in response"
     return usage
@@ -170,10 +189,20 @@ def codex_usage(config: dict) -> Usage:
                     continue
                 resets_at = window.get("resets_at")
                 # A snapshot from before the reset says nothing about the new window.
-                percent = 0.0 if resets_at and resets_at < now else float(window["used_percent"])
-                usage.windows.append(Window(_window_name(window.get("window_minutes")), percent, resets_at))
+                percent = (
+                    0.0
+                    if resets_at and resets_at < now
+                    else float(window["used_percent"])
+                )
+                usage.windows.append(
+                    Window(
+                        _window_name(window.get("window_minutes")), percent, resets_at
+                    )
+                )
             if usage.windows:
-                usage.note = f"as of {event.get('timestamp', '?')[:16].replace('T', ' ')} UTC"
+                usage.note = (
+                    f"as of {event.get('timestamp', '?')[:16].replace('T', ' ')} UTC"
+                )
                 return usage
     usage.error = "no Codex rate-limit data yet; run codex once"
     return usage
@@ -196,7 +225,9 @@ def describe(usage: Usage) -> list[str]:
     for w in usage.windows:
         reset = ""
         if w.resets_at:
-            reset = f" · resets {datetime.fromtimestamp(w.resets_at).strftime('%a %H:%M')}"
+            reset = (
+                f" · resets {datetime.fromtimestamp(w.resets_at).strftime('%a %H:%M')}"
+            )
         lines.append(f"  {w.name}: {w.percent:.0f}%{reset}")
     if usage.note:
         lines.append(f"  {usage.note}")

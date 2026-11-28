@@ -16,7 +16,7 @@ POINTS = 18
 
 class _Target(Foundation.NSObject):
     def initWithPoller_(self, poller):
-        self = objc.super(_Target, self).init()
+        self = objc.super(_Target, self).init()  # noqa: PLW0642 - PyObjC init idiom
         self.poller = poller
         return self
 
@@ -31,13 +31,17 @@ class MacApp:
     def __init__(self, config: dict):
         self.config = config
         self.items: dict[str, AppKit.NSStatusItem] = {}
-        self.poller = Poller(config, lambda results: AppHelper.callAfter(self.update, results))
+        self.poller = Poller(
+            config, lambda results: AppHelper.callAfter(self.update, results)
+        )
         self.target = _Target.alloc().initWithPoller_(self.poller)
 
     def _item(self, provider: str) -> AppKit.NSStatusItem:
         if provider not in self.items:
             bar = AppKit.NSStatusBar.systemStatusBar()
-            self.items[provider] = bar.statusItemWithLength_(AppKit.NSSquareStatusItemLength)
+            self.items[provider] = bar.statusItemWithLength_(
+                AppKit.NSSquareStatusItemLength
+            )
         return self.items[provider]
 
     def update(self, results: list[Usage]) -> None:
@@ -47,8 +51,12 @@ class MacApp:
             state = icon.level(percent, self.config)
             # Normal state is a template image so macOS tints it for light and dark bars.
             colour = "#000000" if state == "normal" else self.config["colours"][state]
-            png = icon.render(percent, colour, size=POINTS * 2, dim=usage.error is not None)
-            image = AppKit.NSImage.alloc().initWithData_(Foundation.NSData.dataWithBytes_length_(png, len(png)))
+            png = icon.render(
+                percent, colour, size=POINTS * 2, dim=usage.error is not None
+            )
+            image = AppKit.NSImage.alloc().initWithData_(
+                Foundation.NSData.dataWithBytes_length_(png, len(png))
+            )
             image.setSize_((POINTS, POINTS))
             image.setTemplate_(state == "normal")
             button = item.button()
@@ -64,7 +72,10 @@ class MacApp:
             entry = menu.addItemWithTitle_action_keyEquivalent_(line, None, "")
             entry.setEnabled_(False)
         menu.addItem_(AppKit.NSMenuItem.separatorItem())
-        for title, action, key in (("Refresh", "refresh:", "r"), ("Quit Token Monitor", "quit:", "q")):
+        for title, action, key in (
+            ("Refresh", "refresh:", "r"),
+            ("Quit Token Monitor", "quit:", "q"),
+        ):
             entry = menu.addItemWithTitle_action_keyEquivalent_(title, action, key)
             entry.setTarget_(self.target)
         return menu

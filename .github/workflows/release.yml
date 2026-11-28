@@ -1,0 +1,109 @@
+name: release
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    if: github.event_name == 'push' || github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      sha: ${{ steps.package.outputs.sha }}
+    steps:
+      # For a merged PR, check out the commit accepted into main, including for forks.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - id: package
+        run: |
+          if [[ $GITHUB_EVENT_NAME == pull_request_target ]]; then
+            version=$(python .github/release-version.py)
+          else
+            version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  deb:
+    needs: version
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - run: packaging/build-deb.sh "${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deb
+          path: dist/*.deb
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install . pyinstaller
+      - run: packaging/build-macos.sh "${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.zip
+
+  publish:
+    needs: [version, deb, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-${{ needs.version.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          SHA: ${{ needs.version.outputs.sha }}
+        run: |
+          tag="v$VERSION"
+          assets=(dist/token-monitor_"${VERSION}"_all.deb dist/TokenMonitor-macos-arm64.zip)
+          ls "${assets[@]}"
+
+          if existing=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha 2>/dev/null); then
+            test "$existing" = "$SHA"
+          else
+            gh api --silent "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$SHA"
+          fi
+          if release=$(gh release view "$tag" --json isDraft); then
+            if [[ $(jq -r .isDraft <<< "$release") == false ]]; then
+              exit 0
+            fi
+          else
+            gh release create "$tag" --draft --verify-tag --generate-notes
+          fi
+          gh release upload "$tag" "${assets[@]}" --clobber
+          id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          gh api --silent --method PATCH "repos/$GH_REPO/releases/$id" -F draft=false -f make_latest=legacy

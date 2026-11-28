@@ -27,13 +27,17 @@ class LinuxApp:
     def __init__(self, config: dict):
         self.config = config
         self.indicators: dict[str, AppIndicator.Indicator] = {}
-        self.poller = Poller(config, lambda results: GLib.idle_add(self.update, results))
+        self.poller = Poller(
+            config, lambda results: GLib.idle_add(self.update, results)
+        )
         ICON_DIR.mkdir(parents=True, exist_ok=True)
 
     def _indicator(self, provider: str) -> AppIndicator.Indicator:
         if provider not in self.indicators:
             indicator = AppIndicator.Indicator.new(
-                f"token-monitor-{provider.lower()}", "", AppIndicator.IndicatorCategory.APPLICATION_STATUS
+                f"token-monitor-{provider.lower()}",
+                "",
+                AppIndicator.IndicatorCategory.APPLICATION_STATUS,
             )
             indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
             self.indicators[provider] = indicator
@@ -48,7 +52,11 @@ class LinuxApp:
             shown = -1 if percent is None else round(percent)
             path = ICON_DIR / f"{usage.provider.lower()}-{shown}-{state}-{int(dim)}.png"
             if not path.exists():
-                path.write_bytes(icon.render(percent, self.config["colours"][state], size=44, dim=dim))
+                path.write_bytes(
+                    icon.render(
+                        percent, self.config["colours"][state], size=44, dim=dim
+                    )
+                )
             indicator = self._indicator(usage.provider)
             label = "?" if percent is None else f"{percent:.0f}%"
             indicator.set_icon_full(str(path), f"{usage.provider} {label}")
@@ -63,7 +71,10 @@ class LinuxApp:
             entry.set_sensitive(False)
             menu.append(entry)
         menu.append(Gtk.SeparatorMenuItem())
-        for title, handler in (("Refresh", lambda _: self.poller.refresh()), ("Quit Token Monitor", Gtk.main_quit)):
+        for title, handler in (
+            ("Refresh", lambda _: self.poller.refresh()),
+            ("Quit Token Monitor", Gtk.main_quit),
+        ):
             entry = Gtk.MenuItem(label=title)
             entry.connect("activate", handler)
             menu.append(entry)

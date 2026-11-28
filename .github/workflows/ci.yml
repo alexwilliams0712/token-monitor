@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uvx ruff check
+      - run: uvx ruff format --check
+      - run: shellcheck install-macos.sh packaging/*.sh
+
+  ubuntu:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: packaging/build-deb.sh 0.0.0
+      - run: sudo apt-get update && sudo apt-get install -y ./dist/token-monitor_0.0.0_all.deb
+      - run: token-monitor --once
+      - run: PYTHONPATH=/usr/lib/token-monitor xvfb-run python3 -c "import token_monitor.app_linux"
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install . pyinstaller
+      - run: packaging/build-macos.sh 0.0.0

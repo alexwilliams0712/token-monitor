@@ -3,7 +3,7 @@ name = "token-monitor"
 version = "0.1.0"
 description = "Claude and Codex plan usage as filling circles in the macOS menu bar and Ubuntu top bar"
 readme = "README.md"
-license = "MIT"
+license-files = ["LICENSE.md"]
 requires-python = ">=3.10"
 dependencies = [
     "pillow>=10",
