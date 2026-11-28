@@ -29,8 +29,13 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - id: version
-        run: echo "version=$(.github/set-version.sh)" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(.github/set-version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: cargo install cargo-deb --locked
       - run: cargo deb --locked
       - env:
@@ -56,6 +61,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
       - run: .github/set-version.sh
       - name: Build a universal binary
         run: |
