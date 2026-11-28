@@ -34,7 +34,7 @@ jobs:
       - run: cargo test --locked
       - run: cargo install cargo-deb --locked
       - run: cargo deb --locked
-      - run: sudo apt-get install -y ./target/debian/token-monitor_*_amd64.deb
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ./target/debian/token-monitor_*_amd64.deb
       - run: token-monitor --once
       # With no tray host the app MUST keep running and retry, not exit.
       - run: dbus-run-session -- timeout 5 token-monitor || test $? -eq 124
