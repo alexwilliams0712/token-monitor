@@ -10,76 +10,75 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+  # For a merged PR, build the commit accepted into main, including for forks.
+  REF: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+
 jobs:
-  version:
+  deb:
     if: github.event_name == 'push' || github.event.pull_request.merged
-    runs-on: ubuntu-latest
+    # Oldest supported runner, so the binary's glibc floor stays low.
+    runs-on: ubuntu-22.04
     outputs:
-      version: ${{ steps.package.outputs.version }}
-      sha: ${{ steps.package.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
     steps:
-      # For a merged PR, check out the commit accepted into main, including for forks.
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          ref: ${{ env.REF }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - id: package
+      - uses: dtolnay/rust-toolchain@stable
+      - id: version
+        run: echo "version=$(.github/set-version.sh)" >> "$GITHUB_OUTPUT"
+      - run: cargo install cargo-deb --locked
+      - run: cargo deb --locked
+      - env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if [[ $GITHUB_EVENT_NAME == pull_request_target ]]; then
-            version=$(python .github/release-version.py)
-          else
-            version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-            test "$GITHUB_REF_NAME" = "v$version"
-          fi
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  deb:
-    needs: version
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.version.outputs.sha }}
-          persist-credentials: false
-      - run: packaging/build-deb.sh "$VERSION"
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
+          deb="target/debian/token-monitor_${VERSION}-1_amd64.deb"
+          test "$(dpkg-deb -f "$deb" Version)" = "$VERSION-1"
+          mkdir dist && mv "$deb" dist/
       - uses: actions/upload-artifact@v4
         with:
           name: deb
-          path: dist/*.deb
+          path: dist/
 
   macos:
-    needs: version
+    if: github.event_name == 'push' || github.event.pull_request.merged
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.version.outputs.sha }}
+          ref: ${{ env.REF }}
+          fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          python-version: '3.13'
-      - run: pip install . pyinstaller
-      - run: packaging/build-macos.sh "$VERSION"
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: .github/set-version.sh
+      - name: Build a universal binary
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target"
+          done
+          mkdir dist
+          lipo -create -output dist/token-monitor-macos \
+            target/aarch64-apple-darwin/release/token-monitor \
+            target/x86_64-apple-darwin/release/token-monitor
+          codesign --force --sign - dist/token-monitor-macos
+          dist/token-monitor-macos --version
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: dist/*.zip
+          path: dist/
 
   publish:
-    needs: [version, deb, macos]
+    needs: [deb, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    # One release at a time, so an older merge cannot overtake a newer one.
     concurrency: release
     steps:
       - uses: actions/download-artifact@v4
@@ -90,17 +89,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.version.outputs.version }}
-          SHA: ${{ needs.version.outputs.sha }}
+          VERSION: ${{ needs.deb.outputs.version }}
         run: |
           tag="v$VERSION"
-          assets=(dist/token-monitor_"${VERSION}"_all.deb dist/TokenMonitor-macos-arm64.zip)
+          assets=(dist/token-monitor_"${VERSION}"-1_amd64.deb dist/token-monitor-macos)
           ls "${assets[@]}"
 
           if existing=$(gh api "repos/$GH_REPO/commits/refs/tags/$tag" --jq .sha 2>/dev/null); then
-            test "$existing" = "$SHA"
+            test "$existing" = "$REF"
           else
-            gh api --silent "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$SHA"
+            gh api --silent "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$tag" -f "sha=$REF"
           fi
           if release=$(gh release view "$tag" --json isDraft); then
             if [[ $(jq -r .isDraft <<< "$release") == false ]]; then

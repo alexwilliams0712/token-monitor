@@ -1,0 +1,37 @@
+[package]
+name = "token-monitor"
+version = "0.1.0"
+edition = "2024"
+description = "Claude and Codex plan usage as filling circles in the menu bar"
+authors = ["alexwilliams0712"]
+publish = false
+license = "PolyForm-Strict-1.0.0"
+repository = "https://github.com/alexwilliams0712/token-monitor"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tao = "0.37.2"
+tray-icon = "0.26.1"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
+
+[package.metadata.deb]
+section = "utils"
+depends = "$auto"
+recommends = "gnome-shell-extension-appindicator"
+assets = [
+    ["target/release/token-monitor", "usr/bin/", "755"],
+    ["token-monitor.desktop", "etc/xdg/autostart/", "644"],
+    ["README.md", "usr/share/doc/token-monitor/", "644"],
+]
