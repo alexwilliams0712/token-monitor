@@ -8,9 +8,8 @@ label="io.github.alexwilliams0712.token-monitor"
 plist="$HOME/Library/LaunchAgents/$label.plist"
 url="https://github.com/alexwilliams0712/token-monitor/releases/latest/download/TokenMonitor-macos-arm64.zip"
 
-launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-
 if [[ "${1:-}" == "--uninstall" ]]; then
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
   rm -rf "$app" "$plist"
   echo "Token Monitor removed."
   exit 0
@@ -25,6 +24,9 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "$url" -o "$tmp/app.zip"
 ditto -x -k "$tmp/app.zip" "$tmp"
+"$tmp/Token Monitor.app/Contents/MacOS/Token Monitor" --once >/dev/null
+
+launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 mkdir -p "$HOME/Applications" "$(dirname "$plist")"
 rm -rf "$app"
 mv "$tmp/Token Monitor.app" "$app"

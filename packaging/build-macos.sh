@@ -7,6 +7,9 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+# The release asset and installer promise an Apple-silicon build.
+test "$(uname -m)" = arm64
+
 cd "$work"
 pyinstaller --noconfirm --log-level WARN --windowed \
   --name "Token Monitor" \
