@@ -1,0 +1,20 @@
+{
+  "refresh_seconds": 60,
+  "window": "max",
+  "warn_percent": 75,
+  "critical_percent": 90,
+  "colours": {
+    "normal": "#e6e6e6",
+    "warn": "#ff9500",
+    "critical": "#ff3b30"
+  },
+  "claude": {
+    "enabled": true,
+    "usage_url": "https://api.anthropic.com/api/oauth/usage",
+    "beta_header": "oauth-2025-04-20"
+  },
+  "codex": {
+    "enabled": true,
+    "max_session_files": 20
+  }
+}

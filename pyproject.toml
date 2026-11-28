@@ -1,0 +1,18 @@
+[project]
+name = "token-monitor"
+version = "0.1.0"
+description = "Claude and Codex plan usage as filling circles in the macOS menu bar and Ubuntu top bar"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "pillow>=10",
+    "pyobjc-framework-Cocoa>=10; sys_platform == 'darwin'",
+]
+
+[project.scripts]
+token-monitor = "token_monitor.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
