@@ -45,6 +45,8 @@ impl Reading {
 pub struct Usage {
     pub provider: &'static str,
     pub reading: Result<Reading, String>,
+    /// Why a reading is stale.
+    pub notice: Option<String>,
 }
 
 impl Usage {
@@ -61,7 +63,11 @@ impl Usage {
 
     /// Menu rows.
     pub fn lines(&self, now: i64) -> Vec<String> {
-        let Self { provider, reading } = self;
+        let Self {
+            provider,
+            reading,
+            notice,
+        } = self;
         match reading {
             Err(e) => vec![format!("{provider}: {e}")],
             Ok(Reading { windows, as_of }) => {
@@ -79,6 +85,7 @@ impl Usage {
                     },
                 ));
                 lines.extend(as_of.map(|it| format!("    updated {} ago", span(now - it))));
+                lines.extend(notice.as_ref().map(|it| format!("    {it}")));
                 lines
             }
         }
@@ -104,6 +111,7 @@ fn rows_show_each_window_and_its_reset() {
             ],
             as_of: Some(-90),
         }),
+        notice: None,
     };
     assert_eq!(
         usage.lines(0),
@@ -136,21 +144,144 @@ pub fn now() -> i64 {
     i64::try_from(elapsed.as_secs()).expect("seconds since 1970 MUST fit in i64")
 }
 
-pub fn poll(config: &Config) -> Vec<Usage> {
-    let mut usages = Vec::new();
-    if config.claude.enabled {
-        usages.push(Usage {
-            provider: "Claude",
-            reading: claude(&config.claude).map_err(|e| e.to_string()),
-        });
+/// Longest wait after Anthropic rate-limits the usage endpoint.
+const MAX_BACKOFF: u64 = 30 * 60;
+
+/// Polls each provider. Claude keeps its last good reading through errors,
+/// and backs off when rate limited, since retrying early only extends the limit.
+#[derive(Debug, Default)]
+pub struct Poller {
+    claude: ClaudeState,
+}
+
+#[derive(Debug, Default)]
+struct ClaudeState {
+    /// The last good reading and when it was taken.
+    last: Option<(Reading, i64)>,
+    error: String,
+    backoff: u64,
+    retry_at: i64,
+}
+
+impl Poller {
+    pub fn poll(&mut self, config: &Config) -> Vec<Usage> {
+        let mut usages = Vec::new();
+        if config.claude.enabled {
+            usages.push(self.claude(config.refresh_seconds, now(), || claude(&config.claude)));
+        }
+        if config.codex.enabled {
+            usages.push(Usage {
+                provider: "Codex",
+                reading: codex(&config.codex).map_err(|e| e.to_string()),
+                notice: None,
+            });
+        }
+        usages
     }
-    if config.codex.enabled {
-        usages.push(Usage {
-            provider: "Codex",
-            reading: codex(&config.codex).map_err(|e| e.to_string()),
-        });
+
+    fn claude(
+        &mut self,
+        refresh: u64,
+        now: i64,
+        fetch: impl FnOnce() -> Result<Reading, BoxError>,
+    ) -> Usage {
+        let ClaudeState {
+            last,
+            error,
+            backoff,
+            retry_at,
+        } = &mut self.claude;
+        if now >= *retry_at {
+            match fetch() {
+                Ok(reading) => {
+                    *backoff = 0;
+                    *last = Some((reading.clone(), now));
+                    return Usage {
+                        provider: "Claude",
+                        reading: Ok(reading),
+                        notice: None,
+                    };
+                }
+                Err(e) if is_rate_limited(&*e) => {
+                    *backoff = (*backoff * 2).max(refresh).min(MAX_BACKOFF);
+                    *retry_at = now + i64::try_from(*backoff).expect("MAX_BACKOFF MUST fit in i64");
+                    *error = "rate limited by Anthropic".into();
+                }
+                Err(e) => *error = e.to_string(),
+            }
+        }
+        let notice = match *retry_at > now {
+            true => format!("{error}; retrying in {}", span(*retry_at - now)),
+            false => error.clone(),
+        };
+        match last {
+            Some((reading, at)) => Usage {
+                provider: "Claude",
+                reading: Ok(Reading {
+                    as_of: Some(*at),
+                    ..reading.clone()
+                }),
+                notice: Some(notice),
+            },
+            None => Usage {
+                provider: "Claude",
+                reading: Err(notice),
+                notice: None,
+            },
+        }
     }
-    usages
+}
+
+fn is_rate_limited(error: &(dyn core::error::Error + 'static)) -> bool {
+    matches!(
+        error.downcast_ref::<ureq::Error>(),
+        Some(ureq::Error::StatusCode(429))
+    )
+}
+
+#[test]
+fn claude_keeps_its_last_reading_and_backs_off_when_rate_limited() {
+    let reading = Reading {
+        windows: vec![Window {
+            name: "session".into(),
+            percent: 40.0,
+            resets_at: None,
+        }],
+        as_of: None,
+    };
+    let limited = || -> Result<Reading, BoxError> { Err(Box::new(ureq::Error::StatusCode(429))) };
+    let mut poller = Poller::default();
+
+    let first = poller.claude(120, 0, || Ok(reading.clone()));
+    assert_eq!((first.reading, first.notice), (Ok(reading.clone()), None));
+
+    let stale = poller.claude(120, 120, limited);
+    assert_eq!(stale.percent(WindowMode::Max), Some(40.0));
+    assert_eq!(
+        stale.lines(120)[2..],
+        [
+            "    updated 2m ago",
+            "    rate limited by Anthropic; retrying in 2m"
+        ]
+    );
+
+    // Inside the backoff the endpoint MUST NOT be called.
+    poller.claude(120, 180, || unreachable!("called during backoff"));
+    // The wait doubles on each further 429.
+    poller.claude(120, 240, limited);
+    assert_eq!(poller.claude.retry_at, 480);
+
+    let recovered = poller.claude(120, 480, || Ok(reading.clone()));
+    assert_eq!(recovered.notice, None);
+    assert_eq!(poller.claude.backoff, 0);
+}
+
+#[test]
+fn claude_errors_show_until_there_is_a_reading() {
+    let mut poller = Poller::default();
+    let usage = poller.claude(120, 0, || Err("not signed in to Claude Code".into()));
+    assert_eq!(usage.reading, Err("not signed in to Claude Code".into()));
+    assert_eq!(usage.percent(WindowMode::Max), None);
 }
 
 const NO_CREDENTIALS: &str = "not signed in to Claude Code";

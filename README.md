@@ -54,6 +54,8 @@ curl -fsSL https://raw.githubusercontent.com/alexwilliams0712/token-monitor/main
   It authenticates with the sign-in Claude Code already stores:
   the macOS keychain item `Claude Code-credentials`, or `~/.claude/.credentials.json`.
   It never refreshes that sign-in. If it expires, the circle dims; run `claude` once to fix it.
+  If Anthropic rate-limits the endpoint, the circle keeps its last reading
+  and the app waits longer before each retry, up to 30 minutes.
 - **Codex** — the newest usage snapshot that Codex writes to `~/.codex/sessions`.
   It updates whenever you use Codex.
 
@@ -65,7 +67,7 @@ To change the defaults in [`config.json`](src/token_monitor/config.json),
 create `~/.config/token-monitor/config.json` with only the settings to change. For example:
 
 ```json
-{ "window": "session", "refresh_seconds": 120, "warn_percent": 70 }
+{ "window": "session", "refresh_seconds": 300, "warn_percent": 70 }
 ```
 
 - `window` — `max`, `session` or `weekly`.
