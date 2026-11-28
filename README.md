@@ -10,14 +10,14 @@ the 5-hour session or the weekly limit, whichever is higher.
 
 ## Ubuntu
 
-Works with Ubuntu 22.04 or newer.
+Works with Ubuntu 22.04 or newer on a 64-bit Intel or AMD PC.
 
 1. Open the [latest release](https://github.com/alexwilliams0712/token-monitor/releases/latest)
-   and download the file ending in `_all.deb`.
+   and download the file ending in `_amd64.deb`.
 2. Open Terminal (press Ctrl+Alt+T) and run:
 
    ```sh
-   sudo apt install ~/Downloads/token-monitor_*_all.deb
+   sudo apt install ~/Downloads/token-monitor_*_amd64.deb
    setsid -f token-monitor
    ```
 
@@ -28,7 +28,7 @@ To uninstall, run `sudo apt remove token-monitor`.
 
 ## macOS
 
-Works with Macs with Apple silicon.
+Works with macOS 11 or newer, on Apple silicon or Intel.
 
 1. Open Terminal (press Cmd+Space, type `Terminal`, press Return).
 2. Run:
@@ -80,14 +80,24 @@ To print the current usage without the UI, run `token-monitor --once`.
 ## Releasing
 
 Each pull request merged into `main` publishes a GitHub release
-with the Debian package and the macOS app. The release tag points to the merged commit.
+with the amd64 Debian package and a universal macOS binary.
+The release tag points to the merged commit.
 
-`pyproject.toml` sets the baseline version. Each first-parent commit on `main`
+`Cargo.toml` sets the baseline version. Each first-parent commit on `main`
 after that version was introduced adds one to the patch number.
 For example, the first merge after `0.1.0` produces `v0.1.1`.
-To start a new minor or major series, change the baseline in `pyproject.toml` in a PR.
+The workflow sets the package version in its build checkout.
+To start a new minor or major series, change the baseline in `Cargo.toml`
+and update `Cargo.lock` in a PR.
 
-A manually pushed tag matching the `pyproject.toml` version can also publish a release.
+A manually pushed tag matching the manifest version can also publish a release.
+
+## Building from source
+
+```sh
+cargo build --release
+target/release/token-monitor --once
+```
 
 ## Licence
 
