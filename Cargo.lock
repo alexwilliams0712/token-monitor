@@ -2224,6 +2224,7 @@ dependencies = [
 name = "token-monitor"
 version = "0.1.0"
 dependencies = [
+ "png",
  "serde",
  "serde_json",
  "tao",

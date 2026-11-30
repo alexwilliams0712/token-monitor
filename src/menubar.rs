@@ -3,7 +3,6 @@ use crate::{
     icon::{self, Level},
     usage::{self, Usage},
 };
-use std::collections::HashMap;
 use tao::{
     event::Event,
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy},
@@ -18,6 +17,8 @@ const QUIT_ID: &str = "quit";
 const APPEND: &str = "appending to a fresh menu MUST succeed";
 /// 18 pt at 2x.
 const SIZE: u32 = 36;
+/// Normal circles beside a coloured one, legible on light and dark menu bars.
+const NORMAL_BESIDE_COLOUR: Rgb = Rgb([0x8e, 0x8e, 0x93]);
 
 /// Runs the AppKit event loop on the main thread; `spawn` starts the poller.
 pub fn run(config: Config, spawn: impl FnOnce(EventLoopProxy<Vec<Usage>>)) -> ! {
@@ -30,31 +31,40 @@ pub fn run(config: Config, spawn: impl FnOnce(EventLoopProxy<Vec<Usage>>)) -> ! 
             std::process::exit(0);
         }
     }));
-    let mut trays = HashMap::new();
+    let mut tray = None;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
         if let Event::UserEvent(usages) = event {
-            for usage in &usages {
-                show(&config, &mut trays, usage);
-            }
+            show(&config, &mut tray, &usages);
         }
     })
 }
 
-fn show(config: &Config, trays: &mut HashMap<&'static str, TrayIcon>, usage: &Usage) {
-    let percent = usage.percent(config.window);
-    let level = Level::of(percent, config);
-    // The normal state is a template image, so macOS tints it for light and dark menu bars.
-    let template = level == Level::Normal;
-    let colour = match template {
-        true => Rgb([0; 3]),
-        false => level.colour(&config.colours),
-    };
-    let pixels = icon::render(percent, colour, SIZE, usage.reading.is_err());
-    let icon = Icon::from_rgba(pixels, SIZE, SIZE).expect("the icon MUST be SIZE square");
-    let tooltip = usage.summary(config.window);
-    let menu = Box::new(menu(usage));
-    if let Some(tray) = trays.get(usage.provider) {
+/// One menu bar item with every provider's circle, left to right in `usages` order.
+fn show(config: &Config, tray: &mut Option<TrayIcon>, usages: &[Usage]) {
+    if usages.is_empty() {
+        return;
+    }
+    // A template image lets macOS tint it for light and dark menu bars,
+    // but tints the whole image, so it is used only while every circle is normal.
+    let template = usages
+        .iter()
+        .all(|it| Level::of(it.percent(config.window), config) == Level::Normal);
+    let (width, pixels) = icon::strip(usages, config, SIZE, |level| match level {
+        Level::Normal => match template {
+            true => Rgb([0; 3]),
+            false => NORMAL_BESIDE_COLOUR,
+        },
+        _ => level.colour(&config.colours),
+    });
+    let icon = Icon::from_rgba(pixels, width, SIZE).expect("the strip MUST be width by SIZE");
+    let tooltip = usages
+        .iter()
+        .map(|it| it.summary(config.window))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let menu = Box::new(menu(usages));
+    if let Some(tray) = tray {
         let set = match template {
             true => tray.set_icon_templated(Some(icon)),
             false => tray.set_icon(Some(icon)),
@@ -69,19 +79,22 @@ fn show(config: &Config, trays: &mut HashMap<&'static str, TrayIcon>, usage: &Us
         true => TrayIconBuilder::new().with_icon_templated(icon),
         false => TrayIconBuilder::new().with_icon(icon),
     };
-    let built = builder.with_tooltip(tooltip).with_menu(menu).build();
-    match built {
-        Ok(it) => {
-            trays.insert(usage.provider, it);
-        }
+    match builder.with_tooltip(tooltip).with_menu(menu).build() {
+        Ok(it) => *tray = Some(it),
         Err(e) => eprintln!("tray: {e}"),
     }
 }
 
-fn menu(usage: &Usage) -> Menu {
+fn menu(usages: &[Usage]) -> Menu {
     let menu = Menu::new();
-    for row in usage.lines(usage::now()) {
-        menu.append(&MenuItem::new(row, false, None)).expect(APPEND);
+    let now = usage::now();
+    for (ix, usage) in usages.iter().enumerate() {
+        if ix > 0 {
+            menu.append(&PredefinedMenuItem::separator()).expect(APPEND);
+        }
+        for row in usage.lines(now) {
+            menu.append(&MenuItem::new(row, false, None)).expect(APPEND);
+        }
     }
     let quit = MenuItem::with_id(QUIT_ID, "Quit Token Monitor", true, None);
     menu.append_items(&[&PredefinedMenuItem::separator(), &quit])

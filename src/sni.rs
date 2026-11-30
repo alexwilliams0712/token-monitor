@@ -1,9 +1,16 @@
 use crate::{
-    config::Config,
-    icon::{self, Level},
+    BoxError,
+    config::{Config, home},
+    icon,
     usage::{self, Usage},
 };
-use std::{collections::HashMap, sync::mpsc};
+use std::{
+    collections::HashMap,
+    fs::{self, File},
+    io::BufWriter,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 use zbus::{
     blocking::{Connection, connection},
     fdo, interface,
@@ -13,7 +20,8 @@ use zbus::{
 
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const MENU_PATH: &str = "/MenuBar";
-const SIZE: u32 = 44;
+/// GNOME's panel icon size.
+const SIZE: u32 = 16;
 
 #[zbus::proxy(
     interface = "org.kde.StatusNotifierWatcher",
@@ -27,31 +35,27 @@ trait Watcher {
 /// SNI icon pixmaps: width, height and ARGB32 bytes in network order.
 type Pixmaps = Vec<(i32, i32, Vec<u8>)>;
 
-/// `org.kde.StatusNotifierItem` with the circle as an in-memory pixmap.
+/// `org.kde.StatusNotifierItem` showing every provider's circle in one icon.
 #[derive(Debug)]
 struct Item {
-    id: String,
     title: String,
+    /// Absolute path to a PNG, or empty to use `pixmap`.
+    // The GNOME AppIndicator extension draws pixmaps into a square,
+    // but shows a wide PNG in a user-writable directory at its own size.
+    // It draws a pixmap over that PNG, so only one of the two is set.
+    icon_name: String,
     pixmap: Pixmaps,
 }
 
-impl Item {
-    fn new(config: &Config, usage: &Usage) -> Self {
-        let percent = usage.percent(config.window);
-        let colour = Level::of(percent, config).colour(&config.colours);
-        let rgba = icon::render(percent, colour, SIZE, usage.reading.is_err());
-        let (pixels, _) = rgba.as_chunks::<4>();
-        let argb = pixels
-            .iter()
-            .flat_map(|&[r, g, b, a]| [a, r, g, b])
-            .collect();
-        let side = i32::try_from(SIZE).expect("SIZE MUST fit in i32");
-        Self {
-            id: format!("token-monitor-{}", usage.provider.to_lowercase()),
-            title: usage.summary(config.window),
-            pixmap: vec![(side, side, argb)],
-        }
-    }
+fn pixmap(width: u32, rgba: &[u8]) -> Pixmaps {
+    let (pixels, _) = rgba.as_chunks::<4>();
+    let argb = pixels
+        .iter()
+        .flat_map(|&[r, g, b, a]| [a, r, g, b])
+        .collect();
+    let width = i32::try_from(width).expect("icon width MUST fit in i32");
+    let height = i32::try_from(SIZE).expect("SIZE MUST fit in i32");
+    vec![(width, height, argb)]
 }
 
 #[interface(name = "org.kde.StatusNotifierItem")]
@@ -63,7 +67,7 @@ impl Item {
 
     #[zbus(property)]
     fn id(&self) -> &str {
-        &self.id
+        "token-monitor"
     }
 
     #[zbus(property)]
@@ -78,7 +82,7 @@ impl Item {
 
     #[zbus(property)]
     fn icon_name(&self) -> &str {
-        ""
+        &self.icon_name
     }
 
     #[zbus(property)]
@@ -120,11 +124,31 @@ impl Item {
 }
 
 /// `com.canonical.dbusmenu` with a flat menu:
-/// one disabled row per line of usage, a separator and Quit.
+/// one disabled row per line of usage, a separator between providers, then Quit.
 #[derive(Debug, Default)]
 struct Menu {
-    rows: Vec<String>,
+    rows: Vec<Row>,
     revision: u32,
+}
+
+#[derive(Debug)]
+enum Row {
+    Label(String),
+    Separator,
+}
+
+impl Row {
+    fn all(usages: &[Usage]) -> Vec<Self> {
+        let now = usage::now();
+        let mut rows = Vec::new();
+        for (ix, usage) in usages.iter().enumerate() {
+            if ix > 0 {
+                rows.push(Self::Separator);
+            }
+            rows.extend(usage.lines(now).into_iter().map(Self::Label));
+        }
+        rows
+    }
 }
 
 const ROOT_ID: i32 = 0;
@@ -133,6 +157,10 @@ const SEPARATOR_ID: i32 = 2;
 const FIRST_ROW_ID: i32 = 3;
 
 type Props = HashMap<String, OwnedValue>;
+
+fn separator() -> Props {
+    Props::from([("type".into(), owned("separator"))])
+}
 
 fn owned(value: impl Into<Value<'static>>) -> OwnedValue {
     value
@@ -161,17 +189,17 @@ impl Layout {
 impl Menu {
     fn items(&self) -> impl Iterator<Item = (i32, Props)> + '_ {
         let rows = (FIRST_ROW_ID..).zip(&self.rows).map(|(id, row)| {
-            let props = Props::from([
-                ("label".into(), owned(row.clone())),
-                ("enabled".into(), owned(false)),
-            ]);
+            let props = match row {
+                Row::Label(it) => Props::from([
+                    ("label".into(), owned(it.clone())),
+                    ("enabled".into(), owned(false)),
+                ]),
+                Row::Separator => separator(),
+            };
             (id, props)
         });
         let tail = [
-            (
-                SEPARATOR_ID,
-                Props::from([("type".into(), owned("separator"))]),
-            ),
+            (SEPARATOR_ID, separator()),
             (
                 QUIT_ID,
                 Props::from([
@@ -276,45 +304,98 @@ impl Menu {
     ) -> zbus::Result<()>;
 }
 
-/// One indicator per provider, each on its own connection and bus name.
-// Ubuntu inserts new indicators on the left, so the first provider stays on the right.
+/// One indicator for every provider, with the circles left to right in `usages` order.
 #[derive(Default)]
 pub struct Tray {
-    slots: Vec<(&'static str, Connection)>,
+    conn: Option<Connection>,
+    /// The PNG the indicator shows.
+    png: Option<PathBuf>,
+    serial: u64,
 }
 
 impl Tray {
     pub fn update(&mut self, config: &Config, usages: &[Usage]) -> zbus::Result<()> {
-        let now = usage::now();
-        for usage in usages {
-            let item = Item::new(config, usage);
-            let rows = usage.lines(now);
-            match self.slots.iter().find(|(it, _)| *it == usage.provider) {
-                Some((_, conn)) => refresh(conn, item, rows)?,
-                None => {
-                    let slot = self.slots.len();
-                    let conn = connection::Builder::session()?
-                        .serve_at(ITEM_PATH, item)?
-                        .serve_at(MENU_PATH, Menu { rows, revision: 0 })?
-                        .name(service_name(slot))?
-                        .build()?;
-                    // Without a host yet, `watch_host` registers the item once one starts.
-                    register_with_host(&conn, slot).unwrap_or_else(|e| eprintln!("tray host: {e}"));
-                    self.slots.push((usage.provider, conn));
-                }
-            }
+        if usages.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        let (width, rgba) = icon::strip(usages, config, SIZE, |it| it.colour(&config.colours));
+        // The extension caches icons by name, so each image gets a new file.
+        self.serial += 1;
+        let png = icon_dir().join(format!("{}-{}.png", std::process::id(), self.serial));
+        let title = usages
+            .iter()
+            .map(|it| it.summary(config.window))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let (item, png) = match write_png(&png, width, &rgba) {
+            Ok(()) => {
+                let item = Item {
+                    title,
+                    icon_name: png.display().to_string(),
+                    pixmap: Vec::new(),
+                };
+                (item, Some(png))
+            }
+            Err(e) => {
+                eprintln!("icon {}: {e}", png.display());
+                let item = Item {
+                    title,
+                    icon_name: String::new(),
+                    pixmap: pixmap(width, &rgba),
+                };
+                (item, None)
+            }
+        };
+        let rows = Row::all(usages);
+        let shown = match &self.conn {
+            Some(conn) => refresh(conn, item, rows),
+            None => serve(item, rows).map(|it| self.conn = Some(it)),
+        };
+        if let Some(old) = core::mem::replace(&mut self.png, png) {
+            fs::remove_file(old).unwrap_or_else(|e| eprintln!("icon: {e}"));
+        }
+        shown
     }
 
     pub fn register_with_host(&self) {
-        for (slot, (_, conn)) in self.slots.iter().enumerate() {
-            register_with_host(conn, slot).unwrap_or_else(|e| eprintln!("tray host: {e}"));
+        if let Some(conn) = &self.conn {
+            register_with_host(conn).unwrap_or_else(|e| eprintln!("tray host: {e}"));
         }
     }
 }
 
-fn refresh(conn: &Connection, item: Item, rows: Vec<String>) -> zbus::Result<()> {
+/// Where the GNOME AppIndicator extension treats icons as user-writable.
+fn icon_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".cache"))
+        .join("token-monitor")
+}
+
+fn write_png(path: &Path, width: u32, rgba: &[u8]) -> Result<(), BoxError> {
+    fs::create_dir_all(path.parent().expect("icon paths MUST have a parent"))?;
+    let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, SIZE);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(rgba)?;
+    writer.finish()?;
+    Ok(())
+}
+
+fn serve(item: Item, rows: Vec<Row>) -> zbus::Result<Connection> {
+    let conn = connection::Builder::session()?
+        .serve_at(ITEM_PATH, item)?
+        .serve_at(MENU_PATH, Menu { rows, revision: 0 })?
+        .name(service_name())?
+        .build()?;
+    // Without a host yet, `watch_host` registers the item once one starts.
+    register_with_host(&conn).unwrap_or_else(|e| eprintln!("tray host: {e}"));
+    Ok(conn)
+}
+
+fn refresh(conn: &Connection, item: Item, rows: Vec<Row>) -> zbus::Result<()> {
     let server = conn.object_server();
     let item_ref = server.interface::<_, Item>(ITEM_PATH)?;
     *item_ref.get_mut() = item;
@@ -334,16 +415,12 @@ fn refresh(conn: &Connection, item: Item, rows: Vec<String>) -> zbus::Result<()>
     })
 }
 
-fn service_name(slot: usize) -> String {
-    format!(
-        "org.kde.StatusNotifierItem-{}-{}",
-        std::process::id(),
-        slot + 1
-    )
+fn service_name() -> String {
+    format!("org.kde.StatusNotifierItem-{}-1", std::process::id())
 }
 
-fn register_with_host(conn: &Connection, slot: usize) -> zbus::Result<()> {
-    WatcherProxyBlocking::new(conn)?.register_status_notifier_item(&service_name(slot))
+fn register_with_host(conn: &Connection) -> zbus::Result<()> {
+    WatcherProxyBlocking::new(conn)?.register_status_notifier_item(&service_name())
 }
 
 /// Sends whenever a tray host starts, e.g. after login or a GNOME Shell restart.
