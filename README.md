@@ -1,9 +1,10 @@
 # token-monitor
 
 Shows Claude and Codex plan usage in the Ubuntu top bar or macOS menu bar.
-Each has its own small circle that fills clockwise from 12 o'clock as usage grows.
+One indicator shows a small circle for each, Claude on the left and Codex on the right.
+Each circle fills clockwise from 12 o'clock as usage grows.
 A circle turns orange at 75% and red at 90%.
-Click a circle to see each usage window and when it resets.
+Click the indicator to see each usage window and when it resets.
 
 By default, each circle shows the most constrained window:
 the 5-hour session or the weekly limit, whichever is higher.
@@ -21,7 +22,7 @@ Works with Ubuntu 22.04 or newer on a 64-bit Intel or AMD PC.
    setsid -f token-monitor
    ```
 
-3. Two circles appear at the top right of the screen.
+3. The circles appear at the top right of the screen.
    It starts by itself every time you log in.
 
 To uninstall, run `sudo apt remove token-monitor`.
@@ -37,7 +38,7 @@ Works with macOS 11 or newer, on Apple silicon or Intel.
    curl -fsSL https://raw.githubusercontent.com/alexwilliams0712/token-monitor/main/install-macos.sh | bash
    ```
 
-3. Two circles appear in the menu bar at the top right.
+3. The circles appear in the menu bar at the top right.
    It starts by itself every time you log in.
 
 Run the same command again to update.
@@ -73,6 +74,7 @@ create `~/.config/token-monitor/config.json` with only the settings to change. F
 - `window` — `max`, `session` or `weekly`.
 - `colours` — hex colours for the `normal`, `warn` and `critical` states.
   On macOS, the normal state follows the menu bar's light or dark appearance.
+  While another circle is orange or red, normal circles are grey instead.
 - `claude.enabled`, `codex.enabled` — set to `false` to hide a circle.
 
 Restart Token Monitor after you change the file.

@@ -1,4 +1,7 @@
-use crate::config::{Colours, Config, Rgb};
+use crate::{
+    config::{Colours, Config, Rgb},
+    usage::Usage,
+};
 use core::f64::consts::TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +75,57 @@ pub fn render(percent: Option<f64>, colour: Rgb, size: u32, dim: bool) -> Vec<u8
         }
     }
     pixels
+}
+
+/// RGBA pixels of one circle per usage, left to right, and the strip's width.
+pub fn strip(
+    usages: &[Usage],
+    config: &Config,
+    size: u32,
+    colour: impl Fn(Level) -> Rgb,
+) -> (u32, Vec<u8>) {
+    let icons: Vec<_> = usages
+        .iter()
+        .map(|usage| {
+            let percent = usage.percent(config.window);
+            let level = Level::of(percent, config);
+            render(percent, colour(level), size, usage.reading.is_err())
+        })
+        .collect();
+    side_by_side(&icons, size, size / 8)
+}
+
+/// Joins square RGBA icons left to right with transparent gaps.
+/// Returns the width and the pixels.
+fn side_by_side(icons: &[Vec<u8>], side: u32, gap: u32) -> (u32, Vec<u8>) {
+    let count = u32::try_from(icons.len()).expect("icon count MUST fit in u32");
+    let width = side * count + gap * count.saturating_sub(1);
+    let stride = side as usize * 4;
+    let spacer = vec![0; gap as usize * 4];
+    let mut pixels = Vec::with_capacity(width as usize * stride);
+    for y in 0..side as usize {
+        for (ix, icon) in icons.iter().enumerate() {
+            if ix > 0 {
+                pixels.extend_from_slice(&spacer);
+            }
+            pixels.extend_from_slice(&icon[y * stride..][..stride]);
+        }
+    }
+    (width, pixels)
+}
+
+#[test]
+fn icons_sit_side_by_side_with_a_gap() {
+    const A: [u8; 4] = [1, 2, 3, 4];
+    const B: [u8; 4] = [5, 6, 7, 8];
+    const GAP: [u8; 4] = [0; 4];
+    let (width, pixels) = side_by_side(&[A.repeat(4), B.repeat(4)], 2, 1);
+    assert_eq!(width, 5);
+    let row = [A, A, GAP, B, B].concat();
+    assert_eq!(pixels, [row.clone(), row].concat());
+
+    let (width, pixels) = side_by_side(&[A.repeat(4)], 2, 1);
+    assert_eq!((width, pixels), (2, A.repeat(4)));
 }
 
 #[test]
